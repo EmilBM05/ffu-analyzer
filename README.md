@@ -33,3 +33,28 @@ npm run dev
 ```
 
 5. Open `http://localhost:5173`, click `Process FFU`, then start chatting.
+
+--------------------------------------------------------------------------
+
+
+## Improvements Made
+
+### Source Attribution
+
+Implemented source tracking in chat responses.
+The backend now returns which documents were used, and these are displayed in the UI.
+This improves transparency and makes it easier to verify answers.
+
+### Improved Retrieval
+
+Implemented a basic retrieval step to filter relevant document content before sending it to the LLM.
+This reduces unnecessary context and improves both response quality and latency.
+
+### Reflection
+
+This project was very different from what I’ve worked on before, especially combining backend, frontend, and AI.
+
+I focused on building a clear and working end-to-end solution rather than over-engineering.
+If I had more time, I would improve retrieval further using embeddings and ranking.
+
+Overall, I found the project both challenging and enjoyable, and a valuable learning experience.

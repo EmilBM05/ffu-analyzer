@@ -37,7 +37,7 @@ def process():
     logger.info("Processing documents...")
     db.execute("DELETE FROM documents"); db.commit()
     paths = sorted(data_dir.rglob("*.pdf"))
-    with ThreadPoolExecutor(max_workers=8) as pool:
+    with ThreadPoolExecutor(max_workers=2) as pool:
         futures = {pool.submit(extract, path): path for path in paths}
         for future in as_completed(futures):
             path = futures[future]
@@ -49,8 +49,23 @@ def process():
 @app.post("/chat")
 def chat(body: dict):
     docs = db.execute("SELECT id, filename FROM documents ORDER BY id").fetchall()
-    system = {"role": "system", "content": "You are an FFU document analyst for Swedish construction tender documents. Available documents:\n" + "\n".join(f"{doc_id}: {name}" for doc_id, name in docs) + "\nUse read_document when you need the full content of a document."}
-    messages = [system, *body.get("history", []), {"role": "user", "content": body.get("message", "")}]
+
+    system = {
+        "role": "system",
+        "content": (
+            "You are an FFU document analyst for Swedish construction tender documents.\n"
+            "Always cite your sources by mentioning the document filename when answering.\n\n"
+            "Available documents:\n" +
+            "\n".join(f"{doc_id}: {name}" for doc_id, name in docs)
+        )
+    }
+
+    messages = [
+        system,
+        *body.get("history", []),
+        {"role": "user", "content": body.get("message", "")}
+    ]
+
     tools = [{
         "type": "function",
         "function": {
@@ -58,26 +73,71 @@ def chat(body: dict):
             "description": "Read one FFU document by database id.",
             "parameters": {
                 "type": "object",
-                "properties": {"document_id": {"type": "integer"}},
+                "properties": {
+                    "document_id": {"type": "integer"},
+                    "query": {"type": "string"}
+                },
                 "required": ["document_id"],
             },
         },
     }]
+
     try:
+        used_sources = []
+
         for _ in range(10):
-            resp = client.chat.completions.create(model="gpt-5.4", messages=messages, tools=tools, tool_choice="auto")
+            resp = client.chat.completions.create(
+                model="gpt-5.4",
+                messages=messages,
+                tools=tools,
+                tool_choice="auto"
+            )
+
             msg = resp.choices[0].message
+
             if not msg.tool_calls:
-                return {"response": msg.content or ""}
+                return {
+                    "response": msg.content or "",
+                    "sources": list(set(used_sources))
+                }
+
             messages.append(msg.model_dump(exclude_none=True))
+
             for call in msg.tool_calls:
                 args = json.loads(call.function.arguments)
-                row = db.execute("SELECT content FROM documents WHERE id = ?", (args["document_id"],)).fetchone()
+                doc_id = args["document_id"]
+
+                row = db.execute(
+                    "SELECT filename, content FROM documents WHERE id = ?",
+                    (doc_id,)
+                ).fetchone()
+
+                if row:
+                    filename, content = row
+
+                    # Better fetching
+                    query = args.get("query", "").lower()
+                    if query:
+                        chunks = content.split("\n\n")
+                        relevant = [c for c in chunks if query in c.lower()]
+                        content = "\n\n".join(relevant[:5]) or content[:2000]
+                    else:
+                        content = content[:2000]  # limit size
+
+                    used_sources.append(filename)
+                else:
+                    content = "Document not found."
+
                 messages.append({
                     "role": "tool",
                     "tool_call_id": call.id,
-                    "content": row[0] if row else "Document not found.",
+                    "content": content,
                 })
-        return {"response": "Stopped after 10 tool iterations."}
+
+        return {
+            "response": "Stopped after 10 tool iterations.",
+            "sources": list(set(used_sources))
+        }
+
     except Exception as e:
         return {"response": f"Error: {e}"}
